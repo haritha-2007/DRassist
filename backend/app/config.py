@@ -18,6 +18,11 @@ class Settings(BaseSettings):
     mongodb_database: str = "drassist"
 
     model_path: str = str(ROOT / "model" / "drassist_mobilenetv2.keras")
+    retinal_validator_path: str = "model/retinal_validator.keras"
+    retinal_validator_threshold: float = 0.996161937713623
+    retinal_validator_img_size: int = 224
+    retinal_validator_output_format: str = "sigmoid"
+    retinal_validator_retinal_class_index: int = 0
     img_size: int = 224
 
     confidence_threshold: float = 0.55
@@ -45,6 +50,11 @@ class Settings(BaseSettings):
     @property
     def model_file(self) -> Path:
         path = Path(self.model_path)
+        return path if path.is_absolute() else ROOT / path
+
+    @property
+    def retinal_validator_file(self) -> Path:
+        path = Path(self.retinal_validator_path)
         return path if path.is_absolute() else ROOT / path
 
     @property

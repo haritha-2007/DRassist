@@ -1,6 +1,9 @@
 .env
+.env.*
+!.env.example
 .venv/
 venv/
+backend/.venv/
 __pycache__/
 *.pyc
 *.pyo
@@ -24,7 +27,11 @@ model/*.h5
 model/checkpoints/
 !model/.gitkeep
 dataset/
+*.zip
+*.tar
+*.tar.gz
 # Keep the trained DRassist model
 !model/drassist_mobilenetv2.keras
+!model/retinal_validator.keras
 uploads_test/
 generated_reports_test/

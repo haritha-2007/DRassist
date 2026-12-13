@@ -128,5 +128,6 @@ class HealthOut(BaseModel):
     status: str
     mongodb: bool
     model_loaded: bool
+    retinal_validator_loaded: bool
     model_path: str
     message: str

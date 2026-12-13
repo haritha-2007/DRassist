@@ -10,6 +10,7 @@ from app.config import get_settings
 from app.constants import DISCLAIMER
 from app.database import close_client, ensure_indexes, ping
 from app.ml.predictor import model_loaded
+from app.image_processing.retinal_validation import validator_loaded
 from app.routes.meta import router as meta_router
 from app.routes.patients import router as patients_router
 from app.routes.screenings import router as screenings_router
@@ -32,6 +33,12 @@ async def lifespan(app: FastAPI):
         logger.exception("MongoDB initialization failed — start MongoDB and restart the API")
     loaded = model_loaded()
     logger.info("Keras model loaded: %s (%s)", loaded, settings.model_file)
+    retinal_validator_loaded = validator_loaded()
+    logger.info(
+        "Retinal validator loaded: %s (%s)",
+        retinal_validator_loaded,
+        settings.retinal_validator_file,
+    )
     yield
     close_client()
 
@@ -62,11 +69,13 @@ def create_app() -> FastAPI:
     def health():
         mongo_ok = ping()
         loaded = model_loaded()
+        retinal_validator_loaded = validator_loaded()
         status = "ok" if mongo_ok else "degraded"
         return {
             "status": status,
             "mongodb": mongo_ok,
             "model_loaded": loaded,
+            "retinal_validator_loaded": retinal_validator_loaded,
             "model_path": str(settings.model_file),
             "message": DISCLAIMER,
         }

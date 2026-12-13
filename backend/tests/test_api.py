@@ -1,10 +1,13 @@
 import io
 import os
 import sys
+import tempfile
+import zipfile
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+import numpy as np
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -22,6 +25,11 @@ get_settings.cache_clear()
 from app.database import get_db
 from app.main import app
 from app.ml import predictor as predictor_mod
+from app.services import store
+from app.constants import (
+    STATUS_AI_SCREENING,
+    STATUS_INVALID_IMAGE_REJECTED,
+)
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -284,7 +292,14 @@ def test_invalid_image_upload(client):
     assert res.status_code == 400
 
 
-def test_valid_upload_and_quality_reject(client):
+def test_valid_upload_and_quality_reject(client, monkeypatch):
+    import app.routes.screenings as screenings_route
+
+    monkeypatch.setattr(
+        screenings_route,
+        "validate_retinal_image",
+        lambda _: {"is_retinal": True, "confidence": 0.99, "threshold": 0.90},
+    )
     patient = client.post("/api/patients", json={"name": "Quality Patient", "age": 60, "gender": "male"}).json()
     res = client.post(
         "/api/screenings/upload",
@@ -316,6 +331,13 @@ def test_history_empty_then_filled(client):
 
 
 def test_valid_image_screening_if_model_present(client, monkeypatch):
+    import app.routes.screenings as screenings_route
+
+    monkeypatch.setattr(
+        screenings_route,
+        "validate_retinal_image",
+        lambda _: {"is_retinal": True, "confidence": 0.99, "threshold": 0.90},
+    )
     sample = _dataset_sample()
     if sample is None:
         pytest.skip("dataset image not available")
@@ -367,3 +389,240 @@ def test_valid_image_screening_if_model_present(client, monkeypatch):
     assert report.status_code == 200
     assert report.headers["content-type"].startswith("application/pdf")
     assert report.content[:4] == b"%PDF"
+
+
+def test_validator_sigmoid_output_mapping():
+    from app.image_processing.retinal_validation import _retinal_probability
+
+    probability = _retinal_probability(
+        np.array([[0.96]], dtype=np.float32),
+        output_format="sigmoid",
+        retinal_class_index=0,
+    )
+    assert probability == pytest.approx(0.96)
+
+
+def test_validator_softmax_output_mapping():
+    from app.image_processing.retinal_validation import _retinal_probability
+
+    probability = _retinal_probability(
+        np.array([[0.12, 0.88]], dtype=np.float32),
+        output_format="softmax",
+        retinal_class_index=1,
+    )
+    assert probability == pytest.approx(0.88)
+
+
+def test_validator_softmax_reversed_class_mapping():
+    from app.image_processing.retinal_validation import _retinal_probability
+
+    probability = _retinal_probability(
+        np.array([[0.91, 0.09]], dtype=np.float32),
+        output_format="softmax",
+        retinal_class_index=0,
+    )
+    assert probability == pytest.approx(0.91)
+
+
+def test_invalid_retinal_image_rejected_without_prediction_or_pdf(client, monkeypatch):
+    import app.routes.screenings as screenings_route
+    from app.image_processing.retinal_validation import InvalidRetinalImage
+
+    monkeypatch.setattr(
+        screenings_route,
+        "validate_retinal_image",
+        lambda _: (_ for _ in ()).throw(InvalidRetinalImage(
+            "Invalid Image! Please upload a valid retinal fundus image "
+            "for diabetic retinopathy screening."
+        )),
+    )
+
+    patient = client.post(
+        "/api/patients",
+        json={"name": "Invalid Patient", "age": 45, "gender": "female"},
+    ).json()
+    uploaded = client.post(
+        "/api/screenings/upload",
+        data={"patient_id": patient["patient_id"]},
+        files={"file": ("scenery.png", _gray_image_bytes(), "image/png")},
+    )
+    assert uploaded.status_code == 200
+    sid = uploaded.json()["screening_id"]
+
+    analyzed = client.post(f"/api/screenings/{sid}/analyze")
+    assert analyzed.status_code == 200
+    body = analyzed.json()
+    assert body["status"] == STATUS_INVALID_IMAGE_REJECTED
+    assert body["prediction"] is None
+    assert body["quality"] is None
+    assert body["gradcam_image_url"] is None
+    assert "Invalid Image!" in body["message"]
+
+    history = client.get(f"/api/patients/{patient['patient_id']}/history")
+    assert history.status_code == 200
+    assert history.json()["history"] == []
+
+    pdf = client.get(f"/api/screenings/{sid}/report")
+    assert pdf.status_code == 400
+    assert "Invalid Image!" in pdf.json()["detail"]
+
+
+def test_retinal_validator_unavailable_does_not_modify_record(client, monkeypatch):
+    import app.routes.screenings as screenings_route
+    from app.image_processing.retinal_validation import RetinalValidationUnavailable
+
+    monkeypatch.setattr(
+        screenings_route,
+        "validate_retinal_image",
+        lambda _: (_ for _ in ()).throw(RetinalValidationUnavailable(
+            "Retinal image validation cannot be performed."
+        )),
+    )
+
+    patient = client.post(
+        "/api/patients",
+        json={"name": "Unavailable Validator Patient", "age": 50, "gender": "male"},
+    ).json()
+    uploaded = client.post(
+        "/api/screenings/upload",
+        data={"patient_id": patient["patient_id"]},
+        files={"file": ("image.png", _gray_image_bytes(), "image/png")},
+    )
+    sid = uploaded.json()["screening_id"]
+
+    analyzed = client.post(f"/api/screenings/{sid}/analyze")
+    assert analyzed.status_code == 503
+    assert "cannot be performed" in analyzed.json()["detail"]
+
+    record = store.get_screening(sid)
+    assert record["status"] == "UPLOADED"
+    assert record["prediction"] is None
+    assert record["quality"] is None
+
+
+def test_trained_validator_accepts_real_rfmid_retinal_image(tmp_path):
+    import app.image_processing.retinal_validation as retinal_mod
+
+    archive_path = Path(
+        r"D:\Honey\datasets_external\drassist\archives"
+        r"\retinal-disease-classification.zip"
+    )
+    if not archive_path.exists():
+        pytest.skip("RFMiD archive not available")
+
+    with zipfile.ZipFile(archive_path, "r") as archive:
+        member = next(
+            entry for entry in archive.infolist()
+            if entry.filename.startswith("Test_Set/Test_Set/Test/")
+            and entry.filename.lower().endswith(".png")
+        )
+        image_path = tmp_path / "rfmid_retinal.png"
+        image_path.write_bytes(archive.read(member))
+
+    retinal_mod._model = None
+    result = retinal_mod.validate_retinal_image(image_path)
+    assert result["is_retinal"] is True
+    assert result["confidence"] >= get_settings().retinal_validator_threshold
+
+
+def test_trained_validator_rejects_real_face_image(tmp_path):
+    import app.image_processing.retinal_validation as retinal_mod
+
+    archive_path = Path(
+        r"D:\Honey\datasets_external\drassist\archives"
+        r"\face-mask-detection.zip"
+    )
+    if not archive_path.exists():
+        pytest.skip("Face Mask archive not available")
+
+    with zipfile.ZipFile(archive_path, "r") as archive:
+        member = next(
+            entry for entry in archive.infolist()
+            if entry.filename.startswith("images/")
+            and entry.filename.lower().endswith(".png")
+        )
+        image_path = tmp_path / "face.png"
+        image_path.write_bytes(archive.read(member))
+
+    retinal_mod._model = None
+    try:
+        retinal_mod.validate_retinal_image(image_path)
+    except retinal_mod.InvalidRetinalImage as exc:
+        assert "Invalid Image!" in str(exc)
+    else:
+        pytest.fail("A real face image was accepted as retinal")
+
+
+def test_corrupted_image_is_invalid_before_quality_assessment(client):
+    patient = client.post(
+        "/api/patients",
+        json={"name": "Corrupt Patient", "age": 40, "gender": "other"},
+    ).json()
+    uploaded = client.post(
+        "/api/screenings/upload",
+        data={"patient_id": patient["patient_id"]},
+        files={"file": ("corrupt.png", b"not-a-real-png", "image/png")},
+    )
+    assert uploaded.status_code == 200
+
+    analyzed = client.post(f"/api/screenings/{uploaded.json()['screening_id']}/analyze")
+    assert analyzed.status_code == 200
+    body = analyzed.json()
+    assert body["status"] == STATUS_INVALID_IMAGE_REJECTED
+    assert body["prediction"] is None
+    assert "Invalid Image!" in body["message"]
+
+
+def test_invalid_record_does_not_overwrite_previous_valid_record(client, monkeypatch):
+    import app.routes.screenings as screenings_route
+    from app.image_processing.retinal_validation import InvalidRetinalImage
+
+    patient = client.post(
+        "/api/patients",
+        json={"name": "Preservation Patient", "age": 55, "gender": "female"},
+    ).json()
+
+    valid_upload = client.post(
+        "/api/screenings/upload",
+        data={"patient_id": patient["patient_id"]},
+        files={"file": ("valid.png", _gray_image_bytes(), "image/png")},
+    ).json()
+    valid_prediction = {
+        "predicted_grade": 2,
+        "grade_name": "Moderate NPDR",
+        "confidence": 0.81,
+        "class_probabilities": {
+            "0": 0.04,
+            "1": 0.05,
+            "2": 0.81,
+            "3": 0.06,
+            "4": 0.04,
+        },
+        "status": STATUS_AI_SCREENING,
+    }
+    store.update_screening(
+        valid_upload["screening_id"],
+        {"status": STATUS_AI_SCREENING, "prediction": valid_prediction},
+    )
+
+    monkeypatch.setattr(
+        screenings_route,
+        "validate_retinal_image",
+        lambda _: (_ for _ in ()).throw(InvalidRetinalImage(
+            "Invalid Image! Please upload a valid retinal fundus image "
+            "for diabetic retinopathy screening."
+        )),
+    )
+    invalid_upload = client.post(
+        "/api/screenings/upload",
+        data={"patient_id": patient["patient_id"]},
+        files={"file": ("face.png", _gray_image_bytes(), "image/png")},
+    ).json()
+    invalid_result = client.post(
+        f"/api/screenings/{invalid_upload['screening_id']}/analyze"
+    )
+    assert invalid_result.status_code == 200
+
+    preserved = store.get_screening(valid_upload["screening_id"])
+    assert preserved["status"] == STATUS_AI_SCREENING
+    assert preserved["prediction"] == valid_prediction

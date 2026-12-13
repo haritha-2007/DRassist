@@ -8,9 +8,19 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 
 from app.config import get_settings
-from app.constants import DISCLAIMER, STATUS_QUALITY_REJECTED
+from app.constants import (
+    DISCLAIMER,
+    STATUS_INVALID_IMAGE_REJECTED,
+    STATUS_QUALITY_REJECTED,
+)
 from app.explainability.gradcam import generate_gradcam
 from app.image_processing.quality import assess_image_quality
+from app.image_processing.retinal_validation import (
+    INVALID_IMAGE_MESSAGE,
+    InvalidRetinalImage,
+    RetinalValidationUnavailable,
+    validate_retinal_image,
+)
 from app.ml.predictor import predict_grade
 from app.reports.pdf_report import build_screening_pdf
 from app.schemas.models import DoctorReviewIn
@@ -90,6 +100,26 @@ def analyze_screening(
     image_path = doc.get("original_path")
     if not image_path or not Path(image_path).exists():
         raise HTTPException(status_code=400, detail="Original image is missing.")
+
+    try:
+        validate_retinal_image(image_path)
+    except InvalidRetinalImage as exc:
+        updated = store.update_screening(
+            screening_id,
+            {
+                "quality": None,
+                "prediction": None,
+                "status": STATUS_INVALID_IMAGE_REJECTED,
+                "gradcam_path": None,
+                "analyzed_at": datetime.now(timezone.utc),
+                "message": INVALID_IMAGE_MESSAGE,
+            },
+        )
+        payload = serialize_screening(updated)
+        payload["message"] = INVALID_IMAGE_MESSAGE
+        return payload
+    except RetinalValidationUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
     quality = assess_image_quality(image_path)
     if not quality["passed"]:
@@ -183,6 +213,8 @@ def doctor_review(
     user: dict = Depends(role_required("doctor", "admin")),
 ):
     doc = _screening_or_404(screening_id)
+    if doc.get("status") == STATUS_INVALID_IMAGE_REJECTED:
+        raise HTTPException(status_code=400, detail=INVALID_IMAGE_MESSAGE)
     if doc.get("status") == STATUS_QUALITY_REJECTED:
         raise HTTPException(status_code=400, detail="Cannot review a quality-rejected image.")
     review = store.save_doctor_review(screening_id, payload.model_dump())
@@ -196,6 +228,8 @@ def screening_report(
     user: dict = Depends(role_required("healthcare_worker", "doctor", "admin")),
 ):
     doc = _screening_or_404(screening_id)
+    if doc.get("status") == STATUS_INVALID_IMAGE_REJECTED:
+        raise HTTPException(status_code=400, detail=INVALID_IMAGE_MESSAGE)
     patient = store.get_patient(doc["patient_id"])
     if not patient:
         raise HTTPException(status_code=404, detail="Patient not found.")

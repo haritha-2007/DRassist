@@ -344,7 +344,9 @@ def get_screening(screening_id: str) -> dict | None:
 
 def list_screenings(limit: int = 20) -> list[dict]:
     items = []
-    for doc in get_db().screenings.find().sort("created_at", -1).limit(limit):
+    for doc in get_db().screenings.find(
+        {"status": {"$nin": ["INVALID_IMAGE_REJECTED"]}}
+    ).sort("created_at", -1).limit(limit):
         doc.pop("_id", None)
         items.append(doc)
     return items
@@ -352,7 +354,12 @@ def list_screenings(limit: int = 20) -> list[dict]:
 
 def patient_history(patient_id: str) -> list[dict]:
     items = []
-    for doc in get_db().screenings.find({"patient_id": patient_id}).sort("created_at", 1):
+    for doc in get_db().screenings.find(
+        {
+            "patient_id": patient_id,
+            "status": {"$nin": ["INVALID_IMAGE_REJECTED"]},
+        }
+    ).sort("created_at", 1):
         pred = doc.get("prediction") or {}
         review = doc.get("doctor_review") or {}
         items.append(
@@ -399,7 +406,9 @@ def dashboard_stats() -> dict:
     db = get_db()
     return {
         "total_patients": db.patients.count_documents({}),
-        "total_screenings": db.screenings.count_documents({}),
+        "total_screenings": db.screenings.count_documents(
+            {"status": {"$nin": ["INVALID_IMAGE_REJECTED"]}}
+        ),
         "pending_doctor_reviews": db.screenings.count_documents(
             {"status": "REQUIRES_DOCTOR_REVIEW", "doctor_review_status": "PENDING"}
         ),
