@@ -19,6 +19,7 @@ def ensure_dirs() -> None:
     settings = get_settings()
     settings.upload_path.mkdir(parents=True, exist_ok=True)
     settings.report_path.mkdir(parents=True, exist_ok=True)
+    settings.bulk_preview_path.mkdir(parents=True, exist_ok=True)
 
 
 def validate_upload(file: UploadFile) -> str:

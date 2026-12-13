@@ -35,6 +35,10 @@ class Settings(BaseSettings):
 
     upload_dir: str = str(ROOT / "uploads")
     report_dir: str = str(ROOT / "generated_reports")
+    bulk_preview_dir: str = str(ROOT / "bulk_preview")
+    bulk_pdf_max_mb: int = 25
+    bulk_pdf_max_pages: int = 100
+    bulk_preview_expiry_hours: int = 24
     max_upload_mb: int = 15
 
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000"
@@ -65,6 +69,11 @@ class Settings(BaseSettings):
     @property
     def report_path(self) -> Path:
         path = Path(self.report_dir)
+        return path if path.is_absolute() else ROOT / path
+
+    @property
+    def bulk_preview_path(self) -> Path:
+        path = Path(self.bulk_preview_dir)
         return path if path.is_absolute() else ROOT / path
 
 

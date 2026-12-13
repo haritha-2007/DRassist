@@ -47,6 +47,7 @@ python scripts/inspect_dataset.py
 - **Explainability:** Grad-CAM from the trained model
 - **Database:** MongoDB (`patients`, `screenings`, `doctor_reviews`, `users`, `states`, `districts`, `taluks`)
 - **Reports:** ReportLab PDF
+- **Bulk PDF parsing:** pypdf
 
 ```
 DRassist/
@@ -71,6 +72,7 @@ DRassist/
 8. Doctor review stored separately from the AI result
 9. Chart.js grade-over-time plot
 10. Downloadable PDF report with disclaimer
+11. Multi-page bulk PDF preview and patient-by-patient screening
 
 ## Location directory
 
@@ -102,6 +104,10 @@ Copy `.env.example` to `.env`. Required variables:
 | `CONFIDENCE_THRESHOLD` | `0.55` | Prototype review flag (not clinically validated) |
 | `QUALITY_MIN_SCORE` | `0.45` | Prototype quality score floor |
 | `UPLOAD_DIR` / `REPORT_DIR` | `uploads` / `generated_reports` | File output |
+| `BULK_PREVIEW_DIR` | `bulk_preview` | Temporary multi-page PDF preview files |
+| `BULK_PDF_MAX_MB` | `25` | Maximum bulk PDF upload size |
+| `BULK_PDF_MAX_PAGES` | `100` | Maximum PDF page count |
+| `BULK_PREVIEW_EXPIRY_HOURS` | `24` | Abandoned preview expiry |
 | `MAX_UPLOAD_MB` | `15` | Upload size limit |
 | `CORS_ORIGINS` | `http://localhost:5173,...` | Frontend origins |
 | `AUTH_SECRET` | A long random secret | Signs bearer sessions; set permanently in production |
@@ -197,6 +203,10 @@ npm run dev
 | POST | `/api/screenings/{id}/doctor-review` | Clinician review |
 | GET | `/api/screenings/{id}/report` | PDF |
 | GET | `/api/reviews/queue` | Review queue |
+| POST | `/api/bulk/preview` | Preview a digital multi-page bulk PDF |
+| GET | `/api/bulk/{batch_id}` | Get bulk batch preview or result summary |
+| GET | `/api/bulk/{batch_id}/preview-image/{page_number}` | Authorized extracted-page image |
+| POST | `/api/bulk/{batch_id}/confirm` | Atomically confirm and screen a bulk batch |
 
 ## Grad-CAM
 
@@ -213,6 +223,52 @@ Grad-CAM is computed from the trained Keras graph (MobileNetV2 feature map + cla
 5. If accepted, inspect grade, confidence, probabilities, and Grad-CAM.
 6. Sign in as doctor and complete review.
 7. Open patient details for the Chart.js timeline and download the PDF.
+
+## Bulk PDF screening
+
+Bulk screening is a separate option on the New Screening page. It does not replace
+or modify individual screening.
+
+Patients must already be registered through the existing patient-registration
+workflow. Bulk PDFs use the existing 12-character hexadecimal MongoDB Patient ID,
+for example:
+
+```text
+a18fb88bc419
+```
+
+Each PDF page must contain:
+
+- Exactly one extractable text line in the format `Patient ID: <12-character-ID>`
+- Exactly one embedded retinal fundus image
+
+Example two-page PDF structure:
+
+```text
+Page 1
+Patient ID: a18fb88bc419
+[Retinal fundus image for patient A]
+
+Page 2
+Patient ID: dc02c1115696
+[Retinal fundus image for patient B]
+```
+
+The preview stage extracts page text and images, looks up registered patients,
+detects duplicate IDs, and identifies missing or ambiguous IDs/images. The
+healthcare worker must review the preview before confirming.
+
+Only eligible pages run the existing retinal validator, OpenCV quality check,
+MobileNetV2 prediction, Grad-CAM and ReportLab PDF pipeline. Invalid, poor-quality
+and otherwise failed patients do not receive fabricated grades or reports.
+
+Supported input is a digitally generated PDF with extractable text and embedded
+images. Scanned PDFs and arbitrary OCR are not supported in this version.
+
+Bulk preview files are temporary. The application cleans completed batches
+immediately, marks expired unconfirmed previews for cleanup, skips active
+`PROCESSING` batches, and removes orphaned preview directories after the configured
+expiry period.
 
 ## Tests
 

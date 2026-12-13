@@ -13,6 +13,14 @@ export function statusLabel(status) {
     AI_SCREENING_RESULT: "AI screening result",
     REQUIRES_DOCTOR_REVIEW: "Requires doctor review",
     REVIEWED: "Clinician reviewed",
+    PROCESSING_ERROR: "Processing error",
+    INVALID_IMAGE_REJECTED: "Invalid retinal image",
+    UNKNOWN_PATIENT_ID: "Unknown Patient ID",
+    DUPLICATE_PATIENT_ID: "Duplicate Patient ID",
+    MISSING_PATIENT_ID: "Missing Patient ID",
+    AMBIGUOUS_PATIENT_ID: "Multiple/Ambiguous IDs",
+    MISSING_RETINAL_IMAGE: "Missing retinal image",
+    MULTIPLE_IMAGES: "Multiple images",
   };
   return map[status] || status || "—";
 }

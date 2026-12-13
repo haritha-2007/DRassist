@@ -60,6 +60,32 @@ export const analyzeScreening = (id) =>
 export const submitReview = (id, payload) =>
   api.post(`/api/screenings/${id}/doctor-review`, payload).then((r) => r.data);
 
+export async function previewBulkPdf(file) {
+  const form = new FormData();
+  form.append("file", file);
+  const { data } = await api.post("/api/bulk/preview", form);
+  return data;
+}
+
+export const getBulkBatch = (batchId) =>
+  api.get(`/api/bulk/${batchId}`).then((r) => r.data);
+
+export const confirmBulkBatch = (batchId) =>
+  api.post(`/api/bulk/${batchId}/confirm`).then((r) => r.data);
+
+export function bulkPreviewImageUrl(batchId, pageNumber) {
+  const auth = getAuth();
+  const token = auth?.token ? `?token=${encodeURIComponent(auth.token)}` : "";
+  return `/api/bulk/${batchId}/preview-image/${pageNumber}${token}`;
+}
+
+export function authenticatedReportUrl(reportUrl) {
+  const auth = getAuth();
+  const token = auth?.token ? `?token=${encodeURIComponent(auth.token)}` : "";
+  if (!reportUrl) return reportUrl;
+  return `${reportUrl}${reportUrl.includes("?") ? "&" : "?"}token=${encodeURIComponent(auth?.token || "")}`;
+}
+
 const authQuery = () => {
   const auth = getAuth();
   return auth?.token ? `?token=${encodeURIComponent(auth.token)}` : "";

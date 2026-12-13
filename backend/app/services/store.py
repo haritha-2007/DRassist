@@ -334,6 +334,66 @@ def update_screening(screening_id: str, updates: dict) -> dict | None:
     return get_screening(screening_id)
 
 
+def create_bulk_batch(
+    *,
+    batch_id: str,
+    source_filename: str,
+    source_sha256: str,
+    page_count: int,
+    entries: list[dict],
+    status: str,
+    owner_username: str,
+) -> dict:
+    doc = {
+        "batch_id": batch_id,
+        "source_filename": source_filename,
+        "source_sha256": source_sha256,
+        "page_count": page_count,
+        "entries": entries,
+        "status": status,
+        "owner_username": owner_username,
+        "created_at": datetime.now(timezone.utc),
+        "updated_at": datetime.now(timezone.utc),
+    }
+    get_db().bulk_batches.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+
+def get_bulk_batch(batch_id: str) -> dict | None:
+    doc = get_db().bulk_batches.find_one({"batch_id": batch_id})
+    if not doc:
+        return None
+    doc.pop("_id", None)
+    return doc
+
+
+def update_bulk_batch(batch_id: str, updates: dict) -> dict | None:
+    updates["updated_at"] = datetime.now(timezone.utc)
+    get_db().bulk_batches.update_one(
+        {"batch_id": batch_id},
+        {"$set": updates},
+    )
+    return get_bulk_batch(batch_id)
+
+
+def claim_bulk_batch(batch_id: str) -> tuple[bool, dict | None]:
+    db = get_db()
+    result = db.bulk_batches.update_one(
+        {
+            "batch_id": batch_id,
+            "status": "PREVIEW_READY",
+        },
+        {
+            "$set": {
+                "status": "PROCESSING",
+                "updated_at": datetime.now(timezone.utc),
+            }
+        },
+    )
+    return bool(getattr(result, "modified_count", 0)), get_bulk_batch(batch_id)
+
+
 def get_screening(screening_id: str) -> dict | None:
     doc = get_db().screenings.find_one({"screening_id": screening_id})
     if not doc:

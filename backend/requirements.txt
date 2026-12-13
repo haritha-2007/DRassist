@@ -7,6 +7,7 @@ pydantic-settings>=2.3.0
 python-multipart>=0.0.9
 pymongo>=4.8.0
 reportlab>=4.2.0
+pypdf>=5.0,<8.0
 pillow>=10.4.0
 numpy>=1.26.0
 python-dotenv>=1.0.1
